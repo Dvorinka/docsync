@@ -5,6 +5,6 @@
     "build": "echo building"
   },
   "engines": {
-    "node": "22"
+    "node": "26"
   }
 }
