@@ -176,15 +176,25 @@ func JustfileRecipes(path string) map[string]bool {
 	}
 	defer f.Close()
 	out := map[string]bool{}
-	re := regexp.MustCompile(`^@?([A-Za-z0-9_-]+)(?:\s+[^:=]*)?\s*:(?:\s|$)`)
+	aliasRe := regexp.MustCompile(`^alias\s+([A-Za-z0-9_-]+)\s*:=`)
+	assignRe := regexp.MustCompile(`^[A-Za-z0-9_-]+\s*:=`)
+	directiveRe := regexp.MustCompile(`^(?:set|export|import|mod)\b`)
+	recipeRe := regexp.MustCompile(`^@?([A-Za-z0-9_-]+)(?:\s+.*)?\s*:(?:$|[^=])`)
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := sc.Text()
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") ||
-			strings.HasPrefix(line, "#") {
+			strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
 			continue
 		}
-		if m := re.FindStringSubmatch(line); m != nil {
+		if m := aliasRe.FindStringSubmatch(line); m != nil {
+			out[m[1]] = true
+			continue
+		}
+		if directiveRe.MatchString(line) || assignRe.MatchString(line) {
+			continue
+		}
+		if m := recipeRe.FindStringSubmatch(line); m != nil {
 			out[m[1]] = true
 		}
 	}

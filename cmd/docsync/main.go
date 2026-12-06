@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -18,12 +19,15 @@ var version = "dev"
 const usage = `docsync — documentation drift detector
 
 Usage:
-  docsync check   [--json | --format sarif] [--baseline FILE]
+  docsync check   [--json | --format text|json|sarif] [--baseline FILE]
                   [--baseline-out FILE] [--root DIR] [--config FILE]
-  docsync report  [--json] [--baseline FILE] [--root DIR] [--config FILE]
-  docsync fix     [--dry-run] [--json] [--root DIR] [--config FILE]
+  docsync report  [--json | --format text|json|sarif] [--baseline FILE]
+                  [--root DIR] [--config FILE]
+  docsync fix     [--dry-run] [--json | --format text|json] [--baseline FILE]
+                  [--root DIR] [--config FILE]
   docsync version
   docsync completion <bash|zsh|fish>
+  docsync help
 
 Exit codes: 0 clean, 1 warnings only, 2 critical drift, 5 error.
 
@@ -37,11 +41,22 @@ func main() {
 		os.Exit(5)
 	}
 	cmd := os.Args[1]
-	if cmd == "version" || cmd == "--version" || cmd == "-version" {
+	switch cmd {
+	case "help", "--help", "-h":
+		fmt.Print(usage)
+		return
+	case "version", "--version", "-version":
 		fmt.Println("docsync", version)
 		return
-	}
-	if cmd == "completion" && len(os.Args) >= 3 {
+	case "completion":
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: docsync completion <bash|zsh|fish>")
+			os.Exit(5)
+		}
+		if os.Args[2] == "--help" || os.Args[2] == "-h" {
+			fmt.Print(usage)
+			return
+		}
 		s, err := internal.Completion(os.Args[2])
 		if err != nil {
 			fail(err)
@@ -51,14 +66,22 @@ func main() {
 	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "machine-readable output")
-	format := fs.String("format", "", "output format: sarif")
+	format := fs.String("format", "", "output format: text, json, sarif")
 	root := fs.String("root", ".", "repo root to scan")
 	config := fs.String("config", "", "path to .docsync.yml")
 	dryRun := fs.Bool("dry-run", false, "show what fix would change")
 	baseline := fs.String("baseline", "", "suppress findings listed in FILE")
 	baselineOut := fs.String("baseline-out", "", "write current findings as a baseline file")
 	if err := fs.Parse(os.Args[2:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		os.Exit(5)
+	}
+	switch *format {
+	case "", "text", "json", "sarif":
+	default:
+		fail(fmt.Errorf("unknown format %q — use text, json, or sarif", *format))
 	}
 
 	abs, err := filepath.Abs(*root)
@@ -91,8 +114,10 @@ func main() {
 			if err := internal.WriteSARIF(os.Stdout, res, version); err != nil {
 				fail(err)
 			}
-		case *jsonOut:
-			internal.WriteJSON(os.Stdout, res)
+		case *jsonOut || *format == "json":
+			if err := internal.WriteJSON(os.Stdout, res); err != nil {
+				fail(err)
+			}
 		default:
 			internal.Report(os.Stdout, res)
 		}
@@ -115,12 +140,14 @@ func main() {
 		}
 		emit(res, true)
 	case "fix":
-		fr, res, err := internal.Fix(abs, cfg, *dryRun)
+		fr, res, err := internal.FixWithBaseline(abs, cfg, *dryRun, bl)
 		if err != nil {
 			fail(err)
 		}
-		if *jsonOut {
-			internal.WriteJSON(os.Stdout, fr)
+		if *jsonOut || *format == "json" {
+			if err := internal.WriteJSON(os.Stdout, fr); err != nil {
+				fail(err)
+			}
 		} else {
 			for _, a := range fr.Fixed {
 				verb := "Added"

@@ -27,10 +27,17 @@ type FixAction struct {
 // Fix applies the safe auto-fixes: appends missing env keys to the env
 // example file. Markdown is never modified. DryRun reports without writing.
 func Fix(root string, cfg Config, dryRun bool) (FixResult, Result, error) {
+	return FixWithBaseline(root, cfg, dryRun, nil)
+}
+
+// FixWithBaseline works like Fix, suppressing findings matched by baseline
+// before deciding which env vars to append or report as manual fixes.
+func FixWithBaseline(root string, cfg Config, dryRun bool, baseline map[string]bool) (FixResult, Result, error) {
 	res, err := RunCheck(root, cfg)
 	if err != nil {
 		return FixResult{}, res, err
 	}
+	res = ApplyBaseline(res, baseline)
 	fr := FixResult{DryRun: dryRun, Fixed: []FixAction{}, Unfixed: []find.Finding{}}
 	envPath := filepath.Join(root, cfg.EnvFile)
 

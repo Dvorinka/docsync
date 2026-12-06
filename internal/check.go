@@ -44,7 +44,7 @@ func RunCheck(root string, cfg Config) (Result, error) {
 
 	// Env checker (skipped silently if no env file).
 	if _, err := os.Stat(filepath.Join(root, cfg.EnvFile)); err == nil {
-		findings = append(findings, checkers.Env(root, cfg.EnvFile, cfg.CodeDirs, cfg.Languages, cfg.Severity)...)
+		findings = append(findings, checkers.Env(root, cfg.EnvFile, cfg.CodeDirs, cfg.Languages, cfg.Severity, cfg.EnvHelpers)...)
 	} else {
 		warnings = append(warnings, fmt.Sprintf("no %s found — skipping env checks", cfg.EnvFile))
 	}
