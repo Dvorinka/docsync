@@ -42,6 +42,7 @@ var envPatterns = map[string][]*regexp.Regexp{
 		regexp.MustCompile(`os\.Getenv\(\s*"([A-Z_][A-Z0-9_]*)"`),
 		regexp.MustCompile(`os\.LookupEnv\(\s*"([A-Z_][A-Z0-9_]*)"`),
 		regexp.MustCompile("os\\.Getenv\\(\\s*`([A-Z_][A-Z0-9_]*)`"),
+		regexp.MustCompile("os\\.LookupEnv\\(\\s*`([A-Z_][A-Z0-9_]*)`"),
 		regexp.MustCompile("`env:\"([A-Z_][A-Z0-9_]*)"), // envconfig-style struct tags
 	},
 	"typescript": {
@@ -137,12 +138,27 @@ func fileLang(path string) string {
 }
 
 // scanEnvRefs walks codeDirs and collects env var references: key -> refs.
-func scanEnvRefs(root string, codeDirs, languages []string) map[string][]codeRef {
+func scanEnvRefs(root string, codeDirs, languages, envHelpers []string) map[string][]codeRef {
 	enabled := map[string]bool{}
 	for _, l := range languages {
 		enabled[strings.ToLower(l)] = true
 	}
 	refs := map[string][]codeRef{}
+	type refKey struct {
+		key, file string
+		line      int
+	}
+	seen := map[refKey]bool{}
+	addRef := func(key, file string, line int) {
+		rk := refKey{key: key, file: file, line: line}
+		if seen[rk] {
+			return
+		}
+		seen[rk] = true
+		refs[key] = append(refs[key], codeRef{File: file, Line: line})
+	}
+	var goFiles []helperScanFile
+	var otherFiles []helperScanFile
 	for _, dir := range codeDirs {
 		abs := filepath.Join(root, dir)
 		fsx.WalkFiles(abs, func(rel string) {
@@ -154,11 +170,18 @@ func scanEnvRefs(root string, codeDirs, languages []string) map[string][]codeRef
 			if dir != "." && dir != "" {
 				fileRel = filepath.ToSlash(filepath.Join(dir, rel))
 			}
+			fileAbs := filepath.Join(root, fileRel)
+			sf := helperScanFile{Rel: fileRel, Abs: fileAbs, Lang: lang}
+			if lang == "go" {
+				goFiles = append(goFiles, sf)
+			} else {
+				otherFiles = append(otherFiles, sf)
+			}
 			var locals map[string]bool
 			if lang == "bash" {
-				locals = bashFileLocals(filepath.Join(root, fileRel))
+				locals = bashFileLocals(fileAbs)
 			}
-			scanFileLines(filepath.Join(root, fileRel), func(n int, line string) {
+			scanFileLines(fileAbs, func(n int, line string) {
 				for _, re := range envPatterns[lang] {
 					for _, m := range re.FindAllStringSubmatch(line, -1) {
 						key := m[1]
@@ -168,18 +191,23 @@ func scanEnvRefs(root string, codeDirs, languages []string) map[string][]codeRef
 						if lang == "bash" && locals[key] {
 							continue
 						}
-						refs[key] = append(refs[key], codeRef{File: fileRel, Line: n})
+						addRef(key, fileRel, n)
 					}
 				}
 			})
 		})
+	}
+	if enabled["go"] || len(envHelpers) > 0 {
+		for _, hr := range scanEnvHelperRefs(goFiles, otherFiles, envHelpers) {
+			addRef(hr.Key, hr.File, hr.Line)
+		}
 	}
 	return refs
 }
 
 // Env cross-references the env example file against env var usage in code.
 // Missing-in-example is critical; orphaned example keys are warnings.
-func Env(root, envFile string, codeDirs, languages []string, sev map[string]string) []find.Finding {
+func Env(root, envFile string, codeDirs, languages []string, sev map[string]string, envHelpers []string) []find.Finding {
 	keys, err := parsers.EnvFileKeys(filepath.Join(root, envFile))
 	if err != nil {
 		return nil // caller warns when the env file is absent
@@ -188,7 +216,7 @@ func Env(root, envFile string, codeDirs, languages []string, sev map[string]stri
 	for _, k := range keys {
 		declared[k] = true
 	}
-	refs := scanEnvRefs(root, codeDirs, languages)
+	refs := scanEnvRefs(root, codeDirs, languages, envHelpers)
 
 	var out []find.Finding
 	for key, rs := range refs {

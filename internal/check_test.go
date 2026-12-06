@@ -330,3 +330,194 @@ func TestStrictPaths(t *testing.T) {
 		t.Fatalf("strict_paths should flag tests/e2e, got %v", strictPaths)
 	}
 }
+
+func TestEnvHelpersAutoGo(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	write(".env.example", "USED_ENV=1\nUSED_DUR=10s\nUSED_INT=3\nUSED_TRANS=x\n")
+	write("README.md", "# app\n")
+	write("internal/cfg/cfg.go", `package cfg
+
+import (
+	"os"
+	"strconv"
+	"time"
+)
+
+func env(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
+
+func duration(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}
+
+func integer(key string, def int) int {
+	if v, ok := os.LookupEnv(key); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func mustEnv(key string) string {
+	return env(key, "")
+}
+
+func notEnvHelper(label string) string {
+	return label
+}
+
+func Load() {
+	_ = env("USED_ENV", "a")
+	_ = duration("USED_DUR", time.Second)
+	_ = integer("USED_INT", 1)
+	_ = mustEnv("USED_TRANS")
+	_ = env("MISSING_HELPER_VAR", "b")
+	_ = notEnvHelper("NOT_AN_ENV_VAR")
+}
+`)
+
+	cfg, err := internal.LoadConfig(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := internal.RunCheck(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := findSet(res)
+	for _, k := range []string{"USED_ENV", "USED_DUR", "USED_INT", "USED_TRANS"} {
+		if _, ok := fs["env_orphan_in_example|"+k]; ok {
+			t.Fatalf("%s reported as orphan despite Go helper wrapper", k)
+		}
+	}
+	if _, ok := fs["env_missing_in_example|MISSING_HELPER_VAR"]; !ok {
+		t.Fatal("MISSING_HELPER_VAR read through env() should be flagged")
+	}
+	if _, ok := fs["env_missing_in_example|NOT_AN_ENV_VAR"]; ok {
+		t.Fatal("non-env helper string literal should not be flagged")
+	}
+}
+
+func TestEnvHelpersConfig(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	write(".env.example", "GO_CFG_KEY=1\nTS_CFG_KEY=2\n")
+	write("README.md", "# app\n")
+	write(".docsync.yml", "env_helpers:\n  - readSecret\n  - getSetting\n")
+	write("main.go", `package main
+
+func Load() {
+	_ = readSecret("GO_CFG_KEY")
+}
+`)
+	write("web.ts", `export const x = getSetting("TS_CFG_KEY");
+`)
+
+	cfg, err := internal.LoadConfig(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := internal.RunCheck(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := findSet(res)
+	for _, k := range []string{"GO_CFG_KEY", "TS_CFG_KEY"} {
+		if _, ok := fs["env_orphan_in_example|"+k]; ok {
+			t.Fatalf("%s reported as orphan despite env_helpers config", k)
+		}
+	}
+}
+
+func TestJustfileParamRecipesAndAliases(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	write(".env.example", "X=1\n")
+	write("justfile", `set shell := ["bash", "-c"]
+not_a_recipe := "foo:"
+
+[private]
+dev *env="":
+	echo dev
+
+runner *args:
+	echo runner
+
+alias d := dev
+`)
+	write("README.md", "# test\n\n`just dev` `just runner` `just d` `just bogus` `just not_a_recipe`\n")
+
+	cfg, err := internal.LoadConfig(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := internal.RunCheck(root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := findSet(res)
+	for _, okCmd := range []string{"just dev", "just runner", "just d"} {
+		if _, bad := fs["command_not_found|"+okCmd]; bad {
+			t.Fatalf("%q falsely reported as missing", okCmd)
+		}
+	}
+	for _, badCmd := range []string{"just bogus", "just not_a_recipe"} {
+		if _, ok := fs["command_not_found|"+badCmd]; !ok {
+			t.Fatalf("%q should be flagged as missing", badCmd)
+		}
+	}
+}
+
+func TestFixWithBaseline(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, ".env.example"), []byte("KNOWN=1\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "README.md"), []byte("# app\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "main.go"), []byte(`package main
+import "os"
+func main() {
+	_ = os.Getenv("KNOWN")
+	_ = os.Getenv("BASELINED_NEW")
+	_ = os.Getenv("UNBASELINED_NEW")
+}
+`), 0o644)
+	blPath := filepath.Join(root, ".docsync-baseline")
+	os.WriteFile(blPath, []byte("env_missing_in_example|BASELINED_NEW\n"), 0o644)
+	bl, err := internal.LoadBaseline(blPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := internal.LoadConfig(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr, _, err := internal.FixWithBaseline(root, cfg, true, bl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fr.Fixed) != 1 || fr.Fixed[0].Key != "UNBASELINED_NEW" {
+		t.Fatalf("expected only UNBASELINED_NEW to be added, got %+v", fr.Fixed)
+	}
+}

@@ -37,8 +37,9 @@ README describe this repo accurately." That gap is the product.
 ## Features
 
 - **Env var cross-reference** — `.env.example` keys vs `os.Getenv`,
-  `process.env`, `$VAR`, compose `environment:` blocks, and `env:"KEY"`
-  struct tags. Flags missing keys (critical) and orphans (warning).
+  `os.LookupEnv`, local/configured Go helper wrappers (plus custom
+  `env_helpers`), `process.env`, `$VAR`, compose `environment:` blocks, and
+  `env:"KEY"` struct tags. Flags missing keys (critical) and orphans (warning).
 - **File path check** — backtick paths, code-block tree lines, and markdown
   links resolved against the repo root. URLs, API routes, package paths,
   keyboard combos, and `cp`-style create targets are filtered out.
@@ -122,7 +123,7 @@ Prints a completion script — `source <(docsync completion bash)`.
 Prints the binary version (`dev` for source builds; release binaries are
 stamped).
 
-### `docsync fix [--dry-run] [--json]`
+### `docsync fix [--dry-run] [--json] [--baseline FILE]`
 
 Adds missing env keys to `.env.example` with empty values and a
 `# TODO: document this var` comment. Never removes or modifies existing
@@ -171,10 +172,15 @@ code_dirs:       # where env-var references are scanned
   - "apps/web"
 
 languages:       # env-access patterns per language
-  - go           # os.Getenv("KEY"), env:"KEY" struct tags
+  - go           # os.Getenv("KEY"), os.LookupEnv("KEY"), local wrappers, env:"KEY" struct tags
   - typescript   # process.env.KEY, import.meta.env.KEY
   - bash         # $KEY, ${KEY} in .sh/Makefile/Dockerfile
   - yaml         # compose environment:, env_file, ${KEY}
+
+env_helpers:     # optional extra env-lookup helper function names
+  - duration
+  - integer
+  - env
 
 api_routes:      # opt-in route cross-reference
   - dir: "apps/api"
