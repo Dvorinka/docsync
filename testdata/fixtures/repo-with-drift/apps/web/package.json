@@ -6,6 +6,6 @@
     "dev": "vite"
   },
   "engines": {
-    "node": "22"
+    "node": "26"
   }
 }
